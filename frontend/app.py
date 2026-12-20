@@ -3,9 +3,12 @@ from __future__ import annotations
 import html
 import json
 import os
+import queue
 import re
 import sys
 import tempfile
+import threading
+import time
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -1037,6 +1040,8 @@ def _run_analysis_with_status(video_path: Path) -> tuple[dict[str, Any], dict[st
 
     seen_stages: set[str] = set()
     active_stage: str | None = None
+    progress_q: queue.Queue[tuple[str, str]] = queue.Queue()
+    result_box: dict[str, Any] = {}
 
     def _render_stage_lines(placeholder: Any, current: str | None, done: set[str], latest_msg: str) -> None:
         lines = []
@@ -1052,27 +1057,56 @@ def _run_analysis_with_status(video_path: Path) -> tuple[dict[str, Any], dict[st
             lines.append(f"*{latest_msg}*")
         placeholder.markdown("\n\n".join(lines))
 
+    def _worker() -> None:
+        try:
+            recipe, trace = standardize_recipe_with_trace(
+                video_path,
+                on_progress=lambda stage, msg: progress_q.put((stage, msg)),
+            )
+            result_box["recipe"] = recipe
+            result_box["trace"] = trace
+        except Exception as exc:
+            result_box["error"] = exc
+
     with st.status("Analyzing recipe with Strands Agent...", expanded=True) as status:
         stage_box = st.empty()
         _render_stage_lines(stage_box, None, seen_stages, "Initializing Strands Agent...")
 
-        def on_progress(stage: str, message: str) -> None:
-            nonlocal active_stage
-            if active_stage and active_stage != stage:
-                seen_stages.add(active_stage)
-            active_stage = stage
-            short_label = dict(PIPELINE_STAGES).get(stage, stage)
-            status.update(label=short_label, state="running")
-            _render_stage_lines(stage_box, active_stage, seen_stages, message)
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
 
-        recipe, trace = standardize_recipe_with_trace(video_path, on_progress=on_progress)
+        while worker.is_alive() or not progress_q.empty():
+            updated = False
+            latest_msg = ""
+            while True:
+                try:
+                    stage, message = progress_q.get_nowait()
+                except queue.Empty:
+                    break
+                if active_stage and active_stage != stage:
+                    seen_stages.add(active_stage)
+                active_stage = stage
+                latest_msg = message
+                updated = True
+            if updated and active_stage is not None:
+                short_label = dict(PIPELINE_STAGES).get(active_stage, active_stage)
+                status.update(label=short_label, state="running")
+                _render_stage_lines(stage_box, active_stage, seen_stages, latest_msg)
+            if worker.is_alive():
+                time.sleep(0.15)
+
+        worker.join()
+        if "error" in result_box:
+            status.update(label="Recipe analysis failed", state="error", expanded=True)
+            raise result_box["error"]
+
         if active_stage:
             seen_stages.add(active_stage)
         seen_stages.update(k for k, _ in PIPELINE_STAGES)
         _render_stage_lines(stage_box, None, seen_stages, "Structured recipe JSON ready!")
         status.update(label="Recipe standardized successfully!", state="complete", expanded=False)
 
-    return recipe, trace
+    return result_box["recipe"], result_box["trace"]
 
 
 def _discover_demo_recipes() -> list[dict[str, Any]]:

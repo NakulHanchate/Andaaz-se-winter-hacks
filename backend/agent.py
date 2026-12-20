@@ -49,7 +49,10 @@ def _new_trace() -> dict[str, Any]:
 
 def _emit_progress(stage: str, message: str) -> None:
     if _PROGRESS_CALLBACK is not None:
-        _PROGRESS_CALLBACK(stage, message)
+        try:
+            _PROGRESS_CALLBACK(stage, message)
+        except Exception:
+            logger.debug("Progress callback failed for stage '%s'", stage, exc_info=True)
 
 
 class IngredientItem(BaseModel):
