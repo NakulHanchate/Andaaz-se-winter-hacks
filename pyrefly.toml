@@ -1,0 +1,4 @@
+project-includes = ["backend", "frontend"]
+project-excludes = ["venv/**"]
+python-interpreter-path = "venv/bin/python"
+search-path = ["backend", "frontend"]

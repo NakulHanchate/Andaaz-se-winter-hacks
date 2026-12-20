@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sys
 from collections.abc import Callable
@@ -27,6 +28,10 @@ from vision_service import estimate_measurement as _estimate_measurement  # noqa
 
 BEDROCK_REGION = "us-east-1"
 BEDROCK_MODEL_ID = "us.amazon.nova-pro-v1:0"
+
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
 _S3_URL_TO_LOCAL_PATH: dict[str, str] = {}
 _PROGRESS_CALLBACK: Callable[[str, str], None] | None = None
@@ -109,7 +114,18 @@ def transcribe_video(video_path: str) -> list[dict[str, Any]]:
         List of dicts with keys 'word', 'start_time', and 'end_time'.
     """
     _emit_progress("transcribing", "Uploading video to S3 and transcribing audio with word timestamps...")
-    words = _transcribe_video(video_path)
+    try:
+        words = _transcribe_video(video_path)
+    except Exception as exc:
+        logger.exception("transcribe_video tool failed for '%s'", video_path)
+        if _RUN_TRACE is not None:
+            _RUN_TRACE["transcribe_video"] = {
+                "status": "error",
+                "word_count": 0,
+                "duration_seconds": 0.0,
+                "error": str(exc),
+            }
+        raise
     if _RUN_TRACE is not None:
         max_end = max((float(w.get("end_time", 0.0)) for w in words), default=0.0)
         _RUN_TRACE["transcribe_video"] = {

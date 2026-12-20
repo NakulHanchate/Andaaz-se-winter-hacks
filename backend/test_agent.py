@@ -39,8 +39,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--output",
-        default="samples/output_recipe.json",
-        help="Output JSON path (default: samples/output_recipe.json)",
+        default=None,
+        help=(
+            "Output JSON path (default: samples/output_recipe.json for test_clip.mp4, "
+            "or samples/<video_stem>_recipe.json for other clips)"
+        ),
     )
     args = parser.parse_args()
 
@@ -49,7 +52,13 @@ def main() -> int:
         print(f"Error: video file not found at '{video_path}'.", file=sys.stderr)
         return 1
 
-    output_path = Path(args.output)
+    if args.output is not None:
+        output_path = Path(args.output)
+    elif video_path.name == "test_clip.mp4":
+        output_path = Path("samples/output_recipe.json")
+    else:
+        output_path = Path("samples") / f"{video_path.stem}_recipe.json"
+
     if not output_path.is_absolute():
         output_path = _PROJECT_ROOT / output_path
     output_path.parent.mkdir(parents=True, exist_ok=True)

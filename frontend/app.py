@@ -25,8 +25,9 @@ load_dotenv(dotenv_path=_ENV_PATH if _ENV_PATH.exists() else None, override=True
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-DEMO_VIDEO_PATH = _PROJECT_ROOT / "samples" / "test_clip.mp4"
-DEMO_RECIPE_PATH = _PROJECT_ROOT / "samples" / "output_recipe.json"
+SAMPLES_DIR = _PROJECT_ROOT / "samples"
+DEMO_VIDEO_PATH = SAMPLES_DIR / "test_clip.mp4"
+DEMO_RECIPE_PATH = SAMPLES_DIR / "output_recipe.json"
 LOCAL_FRAMES_DIR = Path(tempfile.gettempdir()) / "andaaz_frames"
 DEFAULT_S3_REGION = os.getenv("AWS_DEFAULT_REGION") or "ap-southeast-2"
 
@@ -690,11 +691,20 @@ def _render_execution_trace(recipe: dict[str, Any], trace: dict[str, Any] | None
 
     word_count = t_info.get("word_count")
     dur = t_info.get("duration_seconds")
+    t_status = t_info.get("status", "completed")
+    t_error = t_info.get("error")
     t_extra = (
         f" ({word_count} words across {dur:.2f}s)"
         if word_count is not None and dur is not None
         else ""
     )
+    if t_status == "error" and t_error:
+        t_detail = f"Failed: {html.escape(str(t_error))}"
+    else:
+        t_detail = (
+            f"Audio uploaded to S3 &amp; transcribed with word-level timestamps "
+            f"(faster-whisper){html.escape(t_extra)}"
+        )
 
     cue_count = int(d_info.get("cue_count", 0))
     ts_list = d_info.get("timestamps") or []
@@ -707,30 +717,46 @@ def _render_execution_trace(recipe: dict[str, Any], trace: dict[str, Any] | None
     trace_items = [
         (
             "transcribe_video",
-            f"Audio uploaded to S3 &amp; transcribed with word-level timestamps (faster-whisper){html.escape(t_extra)}",
+            t_detail,
+            t_status,
         ),
         (
             "detect_vague_cues",
             f"Semantic Devanagari/Hinglish cue detection via Bedrock Nova Pro — "
             f"<strong>{cue_count} cue(s) detected</strong> at <code>{html.escape(ts_text)}</code>",
+            d_info.get("status", "completed"),
         ),
         (
             "extract_and_upload_frames",
             f"FFmpeg t-2 / t / t+2 frame extraction &amp; S3 upload — "
             f"<strong>{frame_count} frame(s)</strong> captured across {len(ts_list)} cue timestamp(s)",
+            f_info.get("status", "completed"),
         ),
         (
             "estimate_measurement_from_frames",
             f"Multimodal quantity estimation via <code>us.amazon.nova-pro-v1:0</code> in <code>us-east-1</code> — "
             f"<strong>{avg_conf}% average confidence</strong> across {est_count} ingredient(s)",
+            e_info.get("status", "completed"),
         ),
     ]
 
     with st.expander("Strands Agent Execution Trace", expanded=False):
-        for tool_name, detail_html in trace_items:
+        for tool_name, detail_html, item_status in trace_items:
+            if item_status == "error":
+                badge_html = (
+                    '<div class="trace-check" style="background:rgba(198,40,40,0.16);'
+                    'color:#C62828;border-color:rgba(198,40,40,0.35);">✗</div>'
+                )
+            elif item_status == "pending":
+                badge_html = (
+                    '<div class="trace-check" style="background:rgba(128,128,128,0.16);'
+                    'color:#666;border-color:rgba(128,128,128,0.35);">–</div>'
+                )
+            else:
+                badge_html = '<div class="trace-check">✓</div>'
             st.markdown(
                 f'<div class="trace-step">'
-                f'<div class="trace-check">✓</div>'
+                f"{badge_html}"
                 f"<div>"
                 f'<div class="trace-title"><code>{html.escape(tool_name)}</code></div>'
                 f'<div class="trace-detail">{detail_html}</div>'
@@ -1049,19 +1075,68 @@ def _run_analysis_with_status(video_path: Path) -> tuple[dict[str, Any], dict[st
     return recipe, trace
 
 
-def _load_demo() -> None:
-    if not DEMO_RECIPE_PATH.is_file():
-        st.error(f"Demo recipe not found at `{DEMO_RECIPE_PATH}`.")
-        return
-    recipe = json.loads(DEMO_RECIPE_PATH.read_text(encoding="utf-8"))
+def _discover_demo_recipes() -> list[dict[str, Any]]:
+    """Discover all *_recipe.json files in samples/ along with matching .mp4 videos."""
+    if not SAMPLES_DIR.is_dir():
+        return []
+
+    recipe_files = sorted(
+        SAMPLES_DIR.glob("*_recipe.json"),
+        key=lambda p: (0 if p.name == "output_recipe.json" else 1, p.name.lower()),
+    )
+    demos: list[dict[str, Any]] = []
+    for recipe_path in recipe_files:
+        try:
+            data = json.loads(recipe_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+        except Exception:
+            continue
+
+        base_stem = recipe_path.name[: -len("_recipe.json")]
+        if recipe_path.name == "output_recipe.json":
+            candidate_video = DEMO_VIDEO_PATH
+        else:
+            candidate_video = SAMPLES_DIR / f"{base_stem}.mp4"
+
+        title = str(data.get("title") or base_stem.replace("_", " ").title())
+        demos.append(
+            {
+                "id": recipe_path.name,
+                "label": f"{title} ({recipe_path.name})",
+                "recipe_path": recipe_path,
+                "video_path": candidate_video if candidate_video.is_file() else None,
+                "recipe": data,
+            }
+        )
+    return demos
+
+
+def _load_demo(demo_entry: dict[str, Any] | None = None) -> None:
+    if demo_entry is None:
+        if not DEMO_RECIPE_PATH.is_file():
+            st.error(f"Demo recipe not found at `{DEMO_RECIPE_PATH}`.")
+            return
+        recipe = json.loads(DEMO_RECIPE_PATH.read_text(encoding="utf-8"))
+        video_path = str(DEMO_VIDEO_PATH) if DEMO_VIDEO_PATH.is_file() else None
+        demo_id = DEMO_RECIPE_PATH.name
+    else:
+        recipe = demo_entry["recipe"]
+        video_path = str(demo_entry["video_path"]) if demo_entry.get("video_path") else None
+        demo_id = str(demo_entry["id"])
+
     st.session_state["recipe"] = recipe
-    st.session_state["video_path"] = str(DEMO_VIDEO_PATH) if DEMO_VIDEO_PATH.is_file() else None
+    st.session_state["video_path"] = video_path
     st.session_state["execution_trace"] = None
-    st.session_state["source_label"] = "Instant Demo (samples/test_clip.mp4)"
+    st.session_state["demo_loaded"] = True
+    st.session_state["loaded_demo_id"] = demo_id
+    st.session_state["source_label"] = f"Instant Demo ({demo_id})"
 
 
 def main() -> None:
     _render_hero()
+    demos = _discover_demo_recipes()
+    demo_by_id = {d["id"]: d for d in demos}
 
     with st.sidebar:
         st.markdown("### Mode")
@@ -1072,10 +1147,33 @@ def main() -> None:
         )
         st.divider()
 
+        selected_demo: dict[str, Any] | None = None
         if mode == "Instant Demo Mode":
-            st.markdown("Inspect a pre-computed result from `samples/test_clip.mp4` with zero wait time.")
-            if st.button("Load Instant Demo", type="primary", width="stretch"):
-                _load_demo()
+            if demos:
+                demo_ids = [d["id"] for d in demos]
+                if (
+                    "selected_demo_id" not in st.session_state
+                    or st.session_state["selected_demo_id"] not in demo_by_id
+                ):
+                    st.session_state["selected_demo_id"] = demo_ids[0]
+
+                selected_id = st.selectbox(
+                    "Demo Recipe",
+                    options=demo_ids,
+                    format_func=lambda did: demo_by_id[did]["label"],
+                    key="selected_demo_id",
+                )
+                selected_demo = demo_by_id[selected_id]
+                vid_note = (
+                    f"`samples/{selected_demo['video_path'].name}`"
+                    if selected_demo.get("video_path")
+                    else "JSON only (no matching `.mp4`)"
+                )
+                st.caption(f"Discovered **{len(demos)}** pre-computed demo(s) · Video: {vid_note}")
+                if st.button("Load Instant Demo", type="primary", width="stretch"):
+                    _load_demo(selected_demo)
+            else:
+                st.warning("No `*_recipe.json` demo files found in `samples/`.")
         else:
             st.markdown(
                 "**Pipeline stages:**\n"
@@ -1092,19 +1190,35 @@ def main() -> None:
         )
 
     if mode == "Instant Demo Mode":
-        if "recipe" not in st.session_state or st.session_state.get("source_label") != "Instant Demo (samples/test_clip.mp4)":
+        if selected_demo is not None and st.session_state.get("demo_loaded"):
+            if st.session_state.get("loaded_demo_id") != selected_demo["id"]:
+                _load_demo(selected_demo)
+
+        is_demo_active = bool(
+            st.session_state.get("demo_loaded")
+            and "recipe" in st.session_state
+            and str(st.session_state.get("source_label", "")).startswith("Instant Demo")
+        )
+        if not is_demo_active:
             col_info, col_btn = st.columns([3, 1.3])
             with col_info:
+                selected_name = selected_demo["id"] if selected_demo else "output_recipe.json"
                 st.info(
-                    "Click **Load Instant Demo** to inspect the complete standardized recipe and visual evidence cards "
-                    "from `samples/test_clip.mp4` + `samples/output_recipe.json`."
+                    f"Select any pre-computed demo in the sidebar and click **Load Instant Demo** to inspect "
+                    f"`samples/{selected_name}` and its visual evidence cards immediately."
                 )
             with col_btn:
-                if st.button("Load Instant Demo", key="load_demo_main", type="primary", width="stretch"):
-                    _load_demo()
+                if st.button(
+                    "Load Instant Demo",
+                    key="load_demo_main",
+                    type="primary",
+                    width="stretch",
+                    disabled=selected_demo is None,
+                ):
+                    _load_demo(selected_demo)
                     st.rerun()
 
-        if "recipe" in st.session_state and st.session_state.get("source_label") == "Instant Demo (samples/test_clip.mp4)":
+        if is_demo_active:
             _render_results_dashboard(
                 st.session_state["recipe"],
                 st.session_state.get("video_path"),
@@ -1114,16 +1228,23 @@ def main() -> None:
         uploaded = st.file_uploader("Upload a cooking video (.mp4)", type=["mp4"])
         if uploaded is not None:
             file_sig = f"{uploaded.name}:{uploaded.size}"
-            if st.session_state.get("uploaded_sig") != file_sig:
-                upload_dir = Path(tempfile.gettempdir()) / "andaaz_uploads"
-                upload_dir.mkdir(parents=True, exist_ok=True)
-                safe_name = Path(uploaded.name).name
-                saved_path = upload_dir / safe_name
-                saved_path.write_bytes(uploaded.getvalue())
+            upload_dir = Path(tempfile.gettempdir()) / "andaaz_uploads"
+            upload_dir.mkdir(parents=True, exist_ok=True)
+            safe_name = Path(uploaded.name).name
+            expected_path = upload_dir / safe_name
+            existing_path = Path(st.session_state.get("uploaded_video_path", ""))
+            needs_write = (
+                st.session_state.get("uploaded_sig") != file_sig
+                or not existing_path.is_file()
+                or existing_path.stat().st_size != uploaded.size
+            )
+            if needs_write:
+                expected_path.write_bytes(uploaded.getvalue())
+                if st.session_state.get("uploaded_sig") != file_sig:
+                    st.session_state.pop("uploaded_recipe", None)
+                    st.session_state.pop("uploaded_trace", None)
                 st.session_state["uploaded_sig"] = file_sig
-                st.session_state["uploaded_video_path"] = str(saved_path)
-                st.session_state.pop("uploaded_recipe", None)
-                st.session_state.pop("uploaded_trace", None)
+                st.session_state["uploaded_video_path"] = str(expected_path.resolve())
 
             video_path = Path(st.session_state["uploaded_video_path"])
             v_col, action_col = st.columns([2, 1])
