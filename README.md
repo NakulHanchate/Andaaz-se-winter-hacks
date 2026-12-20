@@ -79,7 +79,7 @@ andaaz-se/
 
 ### 2. Create Virtual Environment & Install Dependencies
 ```bash
-cd andaaz-se
+cd Andaaz-se-winter-hacks
 python3.13 -m venv venv
 ./venv/bin/pip install --upgrade pip
 ./venv/bin/pip install faster-whisper boto3 python-dotenv ffmpeg-python strands-agents streamlit fastapi uvicorn python-multipart
