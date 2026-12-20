@@ -28,6 +28,44 @@ load_dotenv(dotenv_path=_ENV_PATH if _ENV_PATH.exists() else None, override=True
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
+
+def _inject_streamlit_secrets_to_env() -> None:
+    """Populate AWS/app env vars from st.secrets when running on Streamlit Community Cloud."""
+    secret_keys = (
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_DEFAULT_REGION",
+        "S3_BUCKET_NAME",
+        "WHISPER_MODEL_SIZE",
+    )
+    try:
+        secrets_obj = st.secrets
+        aws_section = secrets_obj.get("aws") if hasattr(secrets_obj, "get") else None
+        for key in secret_keys:
+            if os.getenv(key):
+                continue
+            val = None
+            if hasattr(secrets_obj, "get"):
+                val = secrets_obj.get(key)
+            if val is None and key == "S3_BUCKET_NAME" and hasattr(secrets_obj, "get"):
+                val = secrets_obj.get("S3_BUCKET")
+            if val is None and isinstance(aws_section, dict):
+                val = aws_section.get(key)
+                if val is None and key == "S3_BUCKET_NAME":
+                    val = aws_section.get("S3_BUCKET")
+            if val:
+                os.environ[key] = str(val)
+    except Exception:
+        # Local runs without .streamlit/secrets.toml safely fall back to .env / env vars.
+        pass
+
+
+def _has_aws_credentials() -> bool:
+    return bool(os.getenv("AWS_ACCESS_KEY_ID") and os.getenv("AWS_SECRET_ACCESS_KEY"))
+
+
+_inject_streamlit_secrets_to_env()
+
 SAMPLES_DIR = _PROJECT_ROOT / "samples"
 DEMO_VIDEO_PATH = SAMPLES_DIR / "test_clip.mp4"
 DEMO_RECIPE_PATH = SAMPLES_DIR / "output_recipe.json"
@@ -373,6 +411,8 @@ def _parse_s3_location(url_or_uri: str) -> tuple[str, str, str] | None:
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def _generate_presigned_url(bucket: str, key: str, region: str) -> str | None:
+    if not _has_aws_credentials():
+        return None
     try:
         s3_client = boto3.client("s3", region_name=region)
         return s3_client.generate_presigned_url(
@@ -397,9 +437,10 @@ def _resolve_frame_source(frame_ref: str) -> tuple[str | None, str]:
         if presigned:
             return presigned, "s3"
 
-        local_fallback = LOCAL_FRAMES_DIR / Path(key).name
-        if local_fallback.is_file():
-            return str(local_fallback), "local"
+        for fallback_dir in (LOCAL_FRAMES_DIR, SAMPLES_DIR / "frames"):
+            local_fallback = fallback_dir / Path(key).name
+            if local_fallback.is_file():
+                return str(local_fallback), "local"
 
     return None, "missing"
 
@@ -1259,6 +1300,11 @@ def main() -> None:
                 trace=st.session_state.get("execution_trace"),
             )
     else:
+        if not _has_aws_credentials():
+            st.warning(
+                "AWS credentials are not configured in `.env` or Streamlit Secrets. "
+                "Live video analysis requires AWS credentials; **Instant Demo Mode** works without them."
+            )
         uploaded = st.file_uploader("Upload a cooking video (.mp4)", type=["mp4"])
         if uploaded is not None:
             file_sig = f"{uploaded.name}:{uploaded.size}"
