@@ -30,6 +30,16 @@ BEDROCK_MODEL_ID = "us.amazon.nova-pro-v1:0"
 
 _S3_URL_TO_LOCAL_PATH: dict[str, str] = {}
 _PROGRESS_CALLBACK: Callable[[str, str], None] | None = None
+_RUN_TRACE: dict[str, Any] | None = None
+
+
+def _new_trace() -> dict[str, Any]:
+    return {
+        "transcribe_video": {"status": "pending", "word_count": 0, "duration_seconds": 0.0},
+        "detect_vague_cues": {"status": "pending", "cue_count": 0, "timestamps": [], "cues": []},
+        "extract_and_upload_frames": {"status": "pending", "frame_count": 0, "timestamps": []},
+        "estimate_measurement_from_frames": {"status": "pending", "estimate_count": 0, "confidences": [], "avg_confidence": 0},
+    }
 
 
 def _emit_progress(stage: str, message: str) -> None:
@@ -99,7 +109,15 @@ def transcribe_video(video_path: str) -> list[dict[str, Any]]:
         List of dicts with keys 'word', 'start_time', and 'end_time'.
     """
     _emit_progress("transcribing", "Uploading video to S3 and transcribing audio with word timestamps...")
-    return _transcribe_video(video_path)
+    words = _transcribe_video(video_path)
+    if _RUN_TRACE is not None:
+        max_end = max((float(w.get("end_time", 0.0)) for w in words), default=0.0)
+        _RUN_TRACE["transcribe_video"] = {
+            "status": "completed",
+            "word_count": len(words),
+            "duration_seconds": round(max_end, 2),
+        }
+    return words
 
 
 @tool
@@ -167,6 +185,13 @@ def detect_vague_cues(transcript: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "context": str(entry.get("context", "")).strip(),
             }
         )
+    if _RUN_TRACE is not None:
+        _RUN_TRACE["detect_vague_cues"] = {
+            "status": "completed",
+            "cue_count": len(cues),
+            "timestamps": [c["timestamp"] for c in cues],
+            "cues": [c["vague_cue"] for c in cues],
+        }
     return cues
 
 
@@ -191,6 +216,11 @@ def extract_and_upload_frames(video_path: str, timestamp: float) -> dict[str, An
     frames = _extract_and_upload_frames(video_path, t=float(timestamp))
     for frame in frames:
         _S3_URL_TO_LOCAL_PATH[frame["s3_url"]] = frame["local_path"]
+    if _RUN_TRACE is not None:
+        entry = _RUN_TRACE["extract_and_upload_frames"]
+        entry["status"] = "completed"
+        entry["frame_count"] += len(frames)
+        entry["timestamps"].append(round(float(timestamp), 3))
     return {
         "local_frame_paths_for_vision": [f["local_path"] for f in frames],
         "s3_frame_urls_for_recipe_output": [f["s3_url"] for f in frames],
@@ -221,11 +251,18 @@ def estimate_measurement_from_frames(
         f'Estimating measurement for "{vague_phrase}" with Bedrock Nova Pro vision...',
     )
     resolved_paths = [_S3_URL_TO_LOCAL_PATH.get(p, p) for p in frame_paths]
-    return _estimate_measurement(
+    estimate = _estimate_measurement(
         frame_paths=resolved_paths,
         vague_phrase=vague_phrase,
         transcript_context=transcript_context,
     )
+    if _RUN_TRACE is not None:
+        entry = _RUN_TRACE["estimate_measurement_from_frames"]
+        entry["status"] = "completed"
+        entry["estimate_count"] += 1
+        entry["confidences"].append(int(estimate.get("confidence", 0)))
+        entry["avg_confidence"] = round(sum(entry["confidences"]) / len(entry["confidences"]))
+    return estimate
 
 
 SYSTEM_PROMPT = """You are Andaaz-Se, an expert culinary AI agent that converts cooking videos with vague Indian/Hinglish/English measurements into standardized, precise recipes.
@@ -270,28 +307,43 @@ def build_agent() -> Agent:
     )
 
 
-def standardize_recipe(
+def standardize_recipe_with_trace(
     video_path: str | Path,
     on_progress: Callable[[str, str], None] | None = None,
-) -> dict[str, Any]:
-    """Run the Strands Agent pipeline on a local cooking video and return structured recipe JSON."""
-    global _PROGRESS_CALLBACK
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run the Strands Agent pipeline and return (structured_recipe_dict, execution_trace)."""
+    global _PROGRESS_CALLBACK, _RUN_TRACE
     path = Path(video_path)
     if not path.is_file():
         raise FileNotFoundError(f"Video file not found: {path}")
 
     _S3_URL_TO_LOCAL_PATH.clear()
     prev_callback = _PROGRESS_CALLBACK
+    prev_trace = _RUN_TRACE
+    trace = _new_trace()
     _PROGRESS_CALLBACK = on_progress
+    _RUN_TRACE = trace
     try:
         agent = build_agent()
         prompt = f"Standardize the recipe in this cooking video: {path}"
         result = agent(prompt)
     finally:
         _PROGRESS_CALLBACK = prev_callback
+        _RUN_TRACE = prev_trace
 
     if getattr(result, "structured_output", None) is not None:
-        return result.structured_output.model_dump()
+        recipe_dict = result.structured_output.model_dump()
+    else:
+        parsed = _extract_json_value(str(result))
+        recipe_dict = RecipeOutput.model_validate(parsed).model_dump()
 
-    parsed = _extract_json_value(str(result))
-    return RecipeOutput.model_validate(parsed).model_dump()
+    return recipe_dict, trace
+
+
+def standardize_recipe(
+    video_path: str | Path,
+    on_progress: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
+    """Run the Strands Agent pipeline on a local cooking video and return structured recipe JSON."""
+    recipe_dict, _ = standardize_recipe_with_trace(video_path, on_progress=on_progress)
+    return recipe_dict

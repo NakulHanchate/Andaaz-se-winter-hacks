@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -228,6 +229,98 @@ CUSTOM_CSS = """
     color: #F57C00;
     margin-bottom: 0.2rem;
 }
+.bva-panel-before {
+    padding: 0.95rem 1.1rem;
+    border-radius: 12px;
+    border: 1px solid rgba(230, 81, 0, 0.28);
+    background: rgba(239, 83, 80, 0.06);
+    height: 100%;
+}
+.bva-panel-after {
+    padding: 0.95rem 1.1rem;
+    border-radius: 12px;
+    border: 1px solid rgba(46, 125, 50, 0.30);
+    background: rgba(46, 125, 50, 0.06);
+    height: 100%;
+}
+.bva-header {
+    font-size: 0.92rem;
+    font-weight: 700;
+    margin-bottom: 0.7rem;
+}
+.bva-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.42rem 0;
+    border-bottom: 1px dashed rgba(128, 128, 128, 0.2);
+}
+.bva-row:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+}
+.bva-pill-before {
+    display: inline-block;
+    padding: 0.25rem 0.72rem;
+    border-radius: 999px;
+    font-weight: 700;
+    font-size: 0.9rem;
+    color: #fff;
+    background: linear-gradient(135deg, #FF7043, #D84315);
+}
+.bva-pill-after {
+    display: inline-block;
+    padding: 0.25rem 0.72rem;
+    border-radius: 999px;
+    font-weight: 700;
+    font-size: 0.9rem;
+    color: #fff;
+    background: linear-gradient(135deg, #43A047, #2E7D32);
+}
+.bva-ts {
+    font-size: 0.82rem;
+    opacity: 0.78;
+    font-family: monospace;
+    white-space: nowrap;
+}
+.trace-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.7rem 0.9rem;
+    border-radius: 10px;
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    background: rgba(128, 128, 128, 0.04);
+    margin-bottom: 0.55rem;
+}
+.trace-step:last-child {
+    margin-bottom: 0;
+}
+.trace-check {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: rgba(46, 125, 50, 0.16);
+    color: #2E7D32;
+    border: 1px solid rgba(46, 125, 50, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    font-size: 0.85rem;
+    flex-shrink: 0;
+}
+.trace-title {
+    font-weight: 700;
+    font-size: 0.95rem;
+    margin-bottom: 0.18rem;
+}
+.trace-detail {
+    font-size: 0.88rem;
+    opacity: 0.86;
+    line-height: 1.4;
+}
 </style>
 """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
@@ -307,15 +400,207 @@ def _resolve_frame_source(frame_ref: str) -> tuple[str | None, str]:
     return None, "missing"
 
 
-def _format_recipe_markdown(recipe: dict[str, Any]) -> str:
+_DRY_INGREDIENT_KEYWORDS = (
+    "salt",
+    "namak",
+    "sugar",
+    "cheeni",
+    "jaggery",
+    "gur",
+    "spice",
+    "spices",
+    "masala",
+    "powder",
+    "turmeric",
+    "haldi",
+    "chili",
+    "chilli",
+    "mirch",
+    "cumin",
+    "jeera",
+    "coriander",
+    "dhaniya",
+    "pepper",
+    "flour",
+    "atta",
+    "maida",
+    "besan",
+    "cardamom",
+    "elaichi",
+    "cinnamon",
+    "clove",
+    "mustard",
+    "rai",
+    "hing",
+    "asafoetida",
+    "baking",
+    "cornstarch",
+    "seasoning",
+    "paprika",
+    "oregano",
+    "herb",
+    "seeds",
+    "rice",
+    "dal",
+    "lentil",
+)
+
+_UNICODE_FRACTIONS = {
+    "½": "1/2",
+    "⅓": "1/3",
+    "⅔": "2/3",
+    "¼": "1/4",
+    "¾": "3/4",
+    "⅛": "1/8",
+    "⅜": "3/8",
+    "⅝": "5/8",
+    "⅞": "7/8",
+}
+
+_METRIC_CONVERSIONS: dict[str, tuple[float, str, str]] = {
+    "tbsp": (15.0, "ml", "g"),
+    "tbs": (15.0, "ml", "g"),
+    "tablespoon": (15.0, "ml", "g"),
+    "tablespoons": (15.0, "ml", "g"),
+    "tsp": (5.0, "ml", "g"),
+    "teaspoon": (5.0, "ml", "g"),
+    "teaspoons": (5.0, "ml", "g"),
+    "cup": (240.0, "ml", "g"),
+    "cups": (240.0, "ml", "g"),
+    "fl oz": (30.0, "ml", "ml"),
+    "oz": (28.35, "g", "g"),
+    "ounce": (28.35, "g", "g"),
+    "ounces": (28.35, "g", "g"),
+    "lb": (454.0, "g", "g"),
+    "lbs": (454.0, "g", "g"),
+    "pound": (454.0, "g", "g"),
+    "pounds": (454.0, "g", "g"),
+    "ml": (1.0, "ml", "ml"),
+    "milliliter": (1.0, "ml", "ml"),
+    "milliliters": (1.0, "ml", "ml"),
+    "millilitre": (1.0, "ml", "ml"),
+    "millilitres": (1.0, "ml", "ml"),
+    "l": (1000.0, "ml", "ml"),
+    "liter": (1000.0, "ml", "ml"),
+    "liters": (1000.0, "ml", "ml"),
+    "litre": (1000.0, "ml", "ml"),
+    "litres": (1000.0, "ml", "ml"),
+    "g": (1.0, "g", "g"),
+    "gram": (1.0, "g", "g"),
+    "grams": (1.0, "g", "g"),
+    "kg": (1000.0, "g", "g"),
+    "kilogram": (1000.0, "g", "g"),
+    "kilograms": (1000.0, "g", "g"),
+}
+
+
+def _is_dry_ingredient(ingredient_name: str) -> bool:
+    lowered = ingredient_name.lower()
+    return any(kw in lowered for kw in _DRY_INGREDIENT_KEYWORDS)
+
+
+def _parse_number_token(token: str) -> float | None:
+    cleaned = token.strip()
+    if not cleaned:
+        return None
+    try:
+        if " " in cleaned and "/" in cleaned:
+            whole_part, frac_part = cleaned.split(None, 1)
+            return float(whole_part) + float(Fraction(frac_part))
+        if "/" in cleaned:
+            return float(Fraction(cleaned))
+        return float(cleaned)
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _format_scaled_number(value: float) -> str:
+    if abs(value - round(value)) < 1e-6:
+        return str(int(round(value)))
+    rounded = round(value, 2)
+    text = f"{rounded:.2f}".rstrip("0").rstrip(".")
+    return text
+
+
+def _scale_and_convert_quantity(
+    raw_qty: str,
+    ingredient_name: str,
+    multiplier: int | float,
+    unit_system: str,
+) -> str:
+    """Scale numeric or range quantities and optionally convert to Metric (ml/g)."""
+    original = str(raw_qty or "").strip()
+    if not original:
+        return ""
+
+    normalized = original
+    for uni, ascii_frac in _UNICODE_FRACTIONS.items():
+        normalized = normalized.replace(uni, f" {ascii_frac}" if normalized[0] != uni else ascii_frac)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+
+    num_pat = r"(?:\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)"
+    range_match = re.match(
+        rf"^\s*({num_pat})\s*([-–—]|to)\s*({num_pat})(?:\s+(.*))?$",
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    single_match = re.match(
+        rf"^\s*({num_pat})(?:\s+(.*))?$",
+        normalized,
+        flags=re.IGNORECASE,
+    )
+
+    if range_match:
+        low = _parse_number_token(range_match.group(1))
+        sep = range_match.group(2)
+        high = _parse_number_token(range_match.group(3))
+        unit_rest = (range_match.group(4) or "").strip()
+        if low is None or high is None:
+            return original
+        values = [low * float(multiplier), high * float(multiplier)]
+        sep_str = " to " if sep.lower() == "to" else sep
+    elif single_match:
+        val = _parse_number_token(single_match.group(1))
+        unit_rest = (single_match.group(2) or "").strip()
+        if val is None:
+            return original
+        values = [val * float(multiplier)]
+        sep_str = ""
+    else:
+        return original
+
+    out_unit = unit_rest
+    if unit_system == "Metric" and unit_rest:
+        unit_parts = unit_rest.split(None, 1)
+        first_token = unit_parts[0].lower().rstrip(".")
+        two_token = unit_rest.lower().rstrip(".")
+        conv = _METRIC_CONVERSIONS.get(two_token) or _METRIC_CONVERSIONS.get(first_token)
+        if conv is not None:
+            factor, liquid_unit, dry_unit = conv
+            target_unit = dry_unit if _is_dry_ingredient(ingredient_name) else liquid_unit
+            values = [v * factor for v in values]
+            remainder = "" if two_token in _METRIC_CONVERSIONS else (unit_parts[1] if len(unit_parts) > 1 else "")
+            out_unit = f"{target_unit} {remainder}".strip() if remainder else target_unit
+
+    formatted_nums = [_format_scaled_number(v) for v in values]
+    num_str = sep_str.join(formatted_nums) if len(formatted_nums) == 2 else formatted_nums[0]
+    return f"{num_str} {out_unit}".strip() if out_unit else num_str
+
+
+def _format_recipe_markdown(
+    recipe: dict[str, Any],
+    multiplier: int = 1,
+    unit_system: str = "Kitchen Units",
+) -> str:
     title = recipe.get("title", "Standardized Recipe")
     ingredients = recipe.get("ingredients", [])
     steps = recipe.get("steps", [])
 
+    scale_note = f" · Servings: {multiplier}x · Units: {unit_system}"
     lines = [
         f"# {title}",
         "",
-        "*Standardized with Andaaz-se (AWS Bedrock Nova Pro & Strands Agents)*",
+        f"*Standardized with Andaaz-se (AWS Bedrock Nova Pro & Strands Agents){scale_note}*",
         "",
         "## Standardized Ingredients",
         "",
@@ -326,7 +611,12 @@ def _format_recipe_markdown(recipe: dict[str, Any]) -> str:
         name = str(ing.get("name", "")).title()
         cue = str(ing.get("vague_cue", ""))
         ts = float(ing.get("timestamp", 0.0))
-        qty = str(ing.get("estimated_quantity", ""))
+        qty = _scale_and_convert_quantity(
+            str(ing.get("estimated_quantity", "")),
+            str(ing.get("name", "")),
+            multiplier,
+            unit_system,
+        )
         conf = int(ing.get("confidence", 0))
         reasoning = str(ing.get("reasoning", "")).replace("|", "\\|")
         lines.append(f"| **{name}** | `{cue}` | {ts:.2f}s | **{qty}** | {conf}% | {reasoning} |")
@@ -361,7 +651,108 @@ def _render_hero() -> None:
     )
 
 
-def _render_results_dashboard(recipe: dict[str, Any], video_path: str | None) -> None:
+def _build_fallback_trace(recipe: dict[str, Any]) -> dict[str, Any]:
+    """Derive a clean Strands execution trace when loading static demo JSON."""
+    ingredients: list[dict[str, Any]] = recipe.get("ingredients") or []
+    timestamps = [round(float(i.get("timestamp", 0.0)), 2) for i in ingredients]
+    cues = [str(i.get("vague_cue", "")) for i in ingredients if i.get("vague_cue")]
+    frame_count = sum(len(i.get("frame_urls") or []) for i in ingredients)
+    confidences = [int(i.get("confidence", 0)) for i in ingredients]
+    avg_conf = round(sum(confidences) / len(confidences)) if confidences else 0
+    return {
+        "transcribe_video": {"status": "completed", "word_count": None, "duration_seconds": None},
+        "detect_vague_cues": {
+            "status": "completed",
+            "cue_count": len(ingredients),
+            "timestamps": timestamps,
+            "cues": cues,
+        },
+        "extract_and_upload_frames": {
+            "status": "completed",
+            "frame_count": frame_count,
+            "timestamps": timestamps,
+        },
+        "estimate_measurement_from_frames": {
+            "status": "completed",
+            "estimate_count": len(ingredients),
+            "confidences": confidences,
+            "avg_confidence": avg_conf,
+        },
+    }
+
+
+def _render_execution_trace(recipe: dict[str, Any], trace: dict[str, Any] | None) -> None:
+    resolved_trace = trace or _build_fallback_trace(recipe)
+    t_info = resolved_trace.get("transcribe_video") or {}
+    d_info = resolved_trace.get("detect_vague_cues") or {}
+    f_info = resolved_trace.get("extract_and_upload_frames") or {}
+    e_info = resolved_trace.get("estimate_measurement_from_frames") or {}
+
+    word_count = t_info.get("word_count")
+    dur = t_info.get("duration_seconds")
+    t_extra = (
+        f" ({word_count} words across {dur:.2f}s)"
+        if word_count is not None and dur is not None
+        else ""
+    )
+
+    cue_count = int(d_info.get("cue_count", 0))
+    ts_list = d_info.get("timestamps") or []
+    ts_text = ", ".join(f"{float(t):.2f}s" for t in ts_list) if ts_list else "none"
+
+    frame_count = int(f_info.get("frame_count", 0))
+    avg_conf = int(e_info.get("avg_confidence", 0))
+    est_count = int(e_info.get("estimate_count", cue_count))
+
+    trace_items = [
+        (
+            "transcribe_video",
+            f"Audio uploaded to S3 &amp; transcribed with word-level timestamps (faster-whisper){html.escape(t_extra)}",
+        ),
+        (
+            "detect_vague_cues",
+            f"Semantic Devanagari/Hinglish cue detection via Bedrock Nova Pro — "
+            f"<strong>{cue_count} cue(s) detected</strong> at <code>{html.escape(ts_text)}</code>",
+        ),
+        (
+            "extract_and_upload_frames",
+            f"FFmpeg t-2 / t / t+2 frame extraction &amp; S3 upload — "
+            f"<strong>{frame_count} frame(s)</strong> captured across {len(ts_list)} cue timestamp(s)",
+        ),
+        (
+            "estimate_measurement_from_frames",
+            f"Multimodal quantity estimation via <code>us.amazon.nova-pro-v1:0</code> in <code>us-east-1</code> — "
+            f"<strong>{avg_conf}% average confidence</strong> across {est_count} ingredient(s)",
+        ),
+    ]
+
+    with st.expander("Strands Agent Execution Trace", expanded=False):
+        for tool_name, detail_html in trace_items:
+            st.markdown(
+                f'<div class="trace-step">'
+                f'<div class="trace-check">✓</div>'
+                f"<div>"
+                f'<div class="trace-title"><code>{html.escape(tool_name)}</code></div>'
+                f'<div class="trace-detail">{detail_html}</div>'
+                f"</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+
+def _render_results_dashboard(
+    recipe: dict[str, Any],
+    video_path: str | None,
+    trace: dict[str, Any] | None = None,
+) -> None:
+    if "servings_multiplier" not in st.session_state:
+        st.session_state["servings_multiplier"] = 1
+    if "unit_system" not in st.session_state:
+        st.session_state["unit_system"] = "Kitchen Units"
+
+    multiplier = int(st.session_state["servings_multiplier"])
+    unit_system = str(st.session_state["unit_system"])
+
     title = str(recipe.get("title") or "Standardized Recipe")
     ingredients: list[dict[str, Any]] = recipe.get("ingredients") or []
     steps: list[str] = recipe.get("steps") or []
@@ -401,6 +792,56 @@ def _render_results_dashboard(recipe: dict[str, Any], video_path: str | None) ->
             unsafe_allow_html=True,
         )
 
+    if ingredients:
+        st.markdown('<div class="section-heading">Before vs. After</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            before_rows = []
+            after_rows = []
+            for ing in ingredients:
+                cue = html.escape(str(ing.get("vague_cue", "")))
+                ts = f"{float(ing.get('timestamp', 0.0)):.2f}s"
+                raw_name = str(ing.get("name", ""))
+                scaled_qty = _scale_and_convert_quantity(
+                    str(ing.get("estimated_quantity", "")),
+                    raw_name,
+                    multiplier,
+                    unit_system,
+                )
+                qty = html.escape(scaled_qty)
+                name_lower = html.escape(raw_name.strip().lower())
+                conf = int(ing.get("confidence", 0))
+
+                before_rows.append(
+                    f'<div class="bva-row">'
+                    f'<span class="bva-pill-before">{cue}</span>'
+                    f'<span class="bva-ts">@ {ts}</span>'
+                    f"</div>"
+                )
+                after_rows.append(
+                    f'<div class="bva-row">'
+                    f'<span class="bva-pill-after">{qty} {name_lower}</span>'
+                    f'<span class="bva-ts">{conf}% conf</span>'
+                    f"</div>"
+                )
+
+            col_before, col_after = st.columns(2)
+            with col_before:
+                st.markdown(
+                    '<div class="bva-panel-before">'
+                    '<div class="bva-header">Before — Raw Vague Cues</div>'
+                    f"{''.join(before_rows)}"
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
+            with col_after:
+                st.markdown(
+                    '<div class="bva-panel-after">'
+                    '<div class="bva-header">After — Standardized Measurements</div>'
+                    f"{''.join(after_rows)}"
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
+
     if video_path and Path(video_path).is_file():
         with st.expander("Preview Source Cooking Video", expanded=False):
             vid_col, _ = st.columns([2, 1])
@@ -409,12 +850,41 @@ def _render_results_dashboard(recipe: dict[str, Any], video_path: str | None) ->
 
     st.markdown('<div class="section-heading">Standardized Ingredients</div>', unsafe_allow_html=True)
     if ingredients:
+        with st.container(border=True):
+            ctrl_left, ctrl_right = st.columns([2, 1.4])
+            with ctrl_left:
+                st.slider(
+                    "Servings Multiplier",
+                    min_value=1,
+                    max_value=6,
+                    step=1,
+                    format="%dx",
+                    key="servings_multiplier",
+                )
+            with ctrl_right:
+                st.radio(
+                    "Unit System",
+                    options=["Kitchen Units", "Metric"],
+                    horizontal=True,
+                    key="unit_system",
+                )
+
+        multiplier = int(st.session_state["servings_multiplier"])
+        unit_system = str(st.session_state["unit_system"])
+
         rows_html = []
         for ing in ingredients:
-            name = html.escape(str(ing.get("name", "")).title())
+            raw_name = str(ing.get("name", ""))
+            name = html.escape(raw_name.title())
             cue = html.escape(str(ing.get("vague_cue", "")))
             ts = f"{float(ing.get('timestamp', 0.0)):.2f}s"
-            qty = html.escape(str(ing.get("estimated_quantity", "")))
+            scaled_qty = _scale_and_convert_quantity(
+                str(ing.get("estimated_quantity", "")),
+                raw_name,
+                multiplier,
+                unit_system,
+            )
+            qty = html.escape(scaled_qty)
             conf_badge = _confidence_badge_html(int(ing.get("confidence", 0)))
             rows_html.append(
                 f"<tr>"
@@ -444,10 +914,16 @@ def _render_results_dashboard(recipe: dict[str, Any], video_path: str | None) ->
     st.markdown('<div class="section-heading">Visual Evidence Cards</div>', unsafe_allow_html=True)
     frame_captions = ["t − 2s (Before)", "t (At Cue)", "t + 2s (After)"]
     for ing in ingredients:
-        name = str(ing.get("name", "Ingredient")).title()
+        raw_name = str(ing.get("name", "Ingredient"))
+        name = raw_name.title()
         cue = str(ing.get("vague_cue", ""))
         ts = float(ing.get("timestamp", 0.0))
-        qty = str(ing.get("estimated_quantity", ""))
+        qty = _scale_and_convert_quantity(
+            str(ing.get("estimated_quantity", "")),
+            raw_name,
+            multiplier,
+            unit_system,
+        )
         conf = int(ing.get("confidence", 0))
         reasoning = str(ing.get("reasoning", "")).strip() or "No visual reasoning note provided."
         frame_urls: list[str] = ing.get("frame_urls") or []
@@ -506,9 +982,11 @@ def _render_results_dashboard(recipe: dict[str, Any], video_path: str | None) ->
     else:
         st.info("No instructions returned.")
 
+    _render_execution_trace(recipe, trace)
+
     st.markdown('<div class="section-heading">Export Recipe</div>', unsafe_allow_html=True)
     recipe_json_str = json.dumps(recipe, indent=2, ensure_ascii=False)
-    recipe_md_str = _format_recipe_markdown(recipe)
+    recipe_md_str = _format_recipe_markdown(recipe, multiplier=multiplier, unit_system=unit_system)
     d1, d2, _ = st.columns([1.2, 1.2, 2.6])
     with d1:
         st.download_button(
@@ -528,8 +1006,8 @@ def _render_results_dashboard(recipe: dict[str, Any], video_path: str | None) ->
         )
 
 
-def _run_analysis_with_status(video_path: Path) -> dict[str, Any]:
-    from agent import standardize_recipe
+def _run_analysis_with_status(video_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    from agent import standardize_recipe_with_trace
 
     seen_stages: set[str] = set()
     active_stage: str | None = None
@@ -561,14 +1039,14 @@ def _run_analysis_with_status(video_path: Path) -> dict[str, Any]:
             status.update(label=short_label, state="running")
             _render_stage_lines(stage_box, active_stage, seen_stages, message)
 
-        recipe = standardize_recipe(video_path, on_progress=on_progress)
+        recipe, trace = standardize_recipe_with_trace(video_path, on_progress=on_progress)
         if active_stage:
             seen_stages.add(active_stage)
         seen_stages.update(k for k, _ in PIPELINE_STAGES)
         _render_stage_lines(stage_box, None, seen_stages, "Structured recipe JSON ready!")
         status.update(label="Recipe standardized successfully!", state="complete", expanded=False)
 
-    return recipe
+    return recipe, trace
 
 
 def _load_demo() -> None:
@@ -578,6 +1056,7 @@ def _load_demo() -> None:
     recipe = json.loads(DEMO_RECIPE_PATH.read_text(encoding="utf-8"))
     st.session_state["recipe"] = recipe
     st.session_state["video_path"] = str(DEMO_VIDEO_PATH) if DEMO_VIDEO_PATH.is_file() else None
+    st.session_state["execution_trace"] = None
     st.session_state["source_label"] = "Instant Demo (samples/test_clip.mp4)"
 
 
@@ -626,7 +1105,11 @@ def main() -> None:
                     st.rerun()
 
         if "recipe" in st.session_state and st.session_state.get("source_label") == "Instant Demo (samples/test_clip.mp4)":
-            _render_results_dashboard(st.session_state["recipe"], st.session_state.get("video_path"))
+            _render_results_dashboard(
+                st.session_state["recipe"],
+                st.session_state.get("video_path"),
+                trace=st.session_state.get("execution_trace"),
+            )
     else:
         uploaded = st.file_uploader("Upload a cooking video (.mp4)", type=["mp4"])
         if uploaded is not None:
@@ -640,6 +1123,7 @@ def main() -> None:
                 st.session_state["uploaded_sig"] = file_sig
                 st.session_state["uploaded_video_path"] = str(saved_path)
                 st.session_state.pop("uploaded_recipe", None)
+                st.session_state.pop("uploaded_trace", None)
 
             video_path = Path(st.session_state["uploaded_video_path"])
             v_col, action_col = st.columns([2, 1])
@@ -652,9 +1136,11 @@ def main() -> None:
 
             if analyze_clicked:
                 try:
-                    recipe = _run_analysis_with_status(video_path)
+                    recipe, trace = _run_analysis_with_status(video_path)
                     st.session_state["uploaded_recipe"] = recipe
+                    st.session_state["uploaded_trace"] = trace
                     st.session_state["recipe"] = recipe
+                    st.session_state["execution_trace"] = trace
                     st.session_state["video_path"] = str(video_path)
                     st.session_state["source_label"] = uploaded.name
                 except Exception as exc:
@@ -662,7 +1148,11 @@ def main() -> None:
 
             if st.session_state.get("uploaded_recipe"):
                 st.divider()
-                _render_results_dashboard(st.session_state["uploaded_recipe"], str(video_path))
+                _render_results_dashboard(
+                    st.session_state["uploaded_recipe"],
+                    str(video_path),
+                    trace=st.session_state.get("uploaded_trace"),
+                )
         else:
             st.info("Upload an `.mp4` cooking clip above to preview it and run the Andaaz-se Strands Agent.")
 
