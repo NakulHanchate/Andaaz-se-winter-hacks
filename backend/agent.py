@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,12 @@ BEDROCK_REGION = "us-east-1"
 BEDROCK_MODEL_ID = "us.amazon.nova-pro-v1:0"
 
 _S3_URL_TO_LOCAL_PATH: dict[str, str] = {}
+_PROGRESS_CALLBACK: Callable[[str, str], None] | None = None
+
+
+def _emit_progress(stage: str, message: str) -> None:
+    if _PROGRESS_CALLBACK is not None:
+        _PROGRESS_CALLBACK(stage, message)
 
 
 class IngredientItem(BaseModel):
@@ -91,6 +98,7 @@ def transcribe_video(video_path: str) -> list[dict[str, Any]]:
     Returns:
         List of dicts with keys 'word', 'start_time', and 'end_time'.
     """
+    _emit_progress("transcribing", "Uploading video to S3 and transcribing audio with word timestamps...")
     return _transcribe_video(video_path)
 
 
@@ -110,6 +118,7 @@ def detect_vague_cues(transcript: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if isinstance(transcript, str):
         transcript = json.loads(transcript)
 
+    _emit_progress("detecting", "Detecting vague Hindi/Hinglish/English cooking cues with Bedrock Nova Pro...")
     formatted = _format_transcript_lines(transcript)
     if not formatted:
         return []
@@ -175,6 +184,10 @@ def extract_and_upload_frames(video_path: str, timestamp: float) -> dict[str, An
           - 's3_frame_urls_for_recipe_output': S3 URLs to put in the final recipe JSON's frame_urls field
           - 'frames': full list of frame dicts ('label', 'timestamp', 'local_path', 's3_key', 's3_url')
     """
+    _emit_progress(
+        "extracting",
+        f"Extracting & uploading frames at t={float(timestamp):.2f}s (t-2, t, t+2)...",
+    )
     frames = _extract_and_upload_frames(video_path, t=float(timestamp))
     for frame in frames:
         _S3_URL_TO_LOCAL_PATH[frame["s3_url"]] = frame["local_path"]
@@ -203,6 +216,10 @@ def estimate_measurement_from_frames(
     """
     if isinstance(frame_paths, str):
         frame_paths = json.loads(frame_paths)
+    _emit_progress(
+        "estimating",
+        f'Estimating measurement for "{vague_phrase}" with Bedrock Nova Pro vision...',
+    )
     resolved_paths = [_S3_URL_TO_LOCAL_PATH.get(p, p) for p in frame_paths]
     return _estimate_measurement(
         frame_paths=resolved_paths,
@@ -253,15 +270,25 @@ def build_agent() -> Agent:
     )
 
 
-def standardize_recipe(video_path: str | Path) -> dict[str, Any]:
+def standardize_recipe(
+    video_path: str | Path,
+    on_progress: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
     """Run the Strands Agent pipeline on a local cooking video and return structured recipe JSON."""
+    global _PROGRESS_CALLBACK
     path = Path(video_path)
     if not path.is_file():
         raise FileNotFoundError(f"Video file not found: {path}")
 
-    agent = build_agent()
-    prompt = f"Standardize the recipe in this cooking video: {path}"
-    result = agent(prompt)
+    _S3_URL_TO_LOCAL_PATH.clear()
+    prev_callback = _PROGRESS_CALLBACK
+    _PROGRESS_CALLBACK = on_progress
+    try:
+        agent = build_agent()
+        prompt = f"Standardize the recipe in this cooking video: {path}"
+        result = agent(prompt)
+    finally:
+        _PROGRESS_CALLBACK = prev_callback
 
     if getattr(result, "structured_output", None) is not None:
         return result.structured_output.model_dump()
