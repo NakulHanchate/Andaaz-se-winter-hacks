@@ -49,8 +49,9 @@ def extract_and_upload_frames(
     video_path: str | Path,
     t: float,
     s3_prefix: str = "frames",
+    output_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Extract .jpg frames at t-2, t, and t+2 seconds and upload them to S3 under `frames/`."""
+    """Extract .jpg frames at t-2, t, and t+2 seconds, keep local copies, and upload to S3 under `frames/`."""
     path = Path(video_path)
     if not path.is_file():
         raise FileNotFoundError(f"Video file not found: {path}")
@@ -62,48 +63,50 @@ def extract_and_upload_frames(
     run_id = uuid.uuid4().hex[:8]
     prefix = s3_prefix.strip("/")
 
+    frames_dir = Path(output_dir) if output_dir is not None else Path(tempfile.gettempdir()) / "andaaz_frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+
     uploaded_frames: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        tmp_root = Path(tmp_dir)
-        for label, offset in FRAME_OFFSETS:
-            target_ts = _clamp_timestamp(float(t) + offset, duration)
-            safe_label = label.replace("+", "plus").replace("-", "minus")
-            local_jpg = tmp_root / f"{path.stem}_{safe_label}_{run_id}.jpg"
+    for label, offset in FRAME_OFFSETS:
+        target_ts = _clamp_timestamp(float(t) + offset, duration)
+        safe_label = label.replace("+", "plus").replace("-", "minus")
+        local_jpg = frames_dir / f"{path.stem}_{safe_label}_{run_id}.jpg"
 
-            try:
-                (
-                    ffmpeg.input(str(path), ss=target_ts)
-                    .output(
-                        str(local_jpg),
-                        vframes=1,
-                        format="image2",
-                        vcodec="mjpeg",
-                        **{"q:v": 2},
-                    )
-                    .overwrite_output()
-                    .run(capture_stdout=True, capture_stderr=True)
+        try:
+            (
+                ffmpeg.input(str(path), ss=target_ts)
+                .output(
+                    str(local_jpg),
+                    vframes=1,
+                    format="image2",
+                    vcodec="mjpeg",
+                    **{"q:v": 2},
                 )
-            except ffmpeg.Error as exc:
-                stderr = exc.stderr.decode("utf-8", errors="replace") if exc.stderr else str(exc)
-                raise RuntimeError(
-                    f"Failed to extract frame '{label}' at {target_ts}s: {stderr}"
-                ) from exc
+                .overwrite_output()
+                .run(capture_stdout=True, capture_stderr=True)
+            )
+        except ffmpeg.Error as exc:
+            stderr = exc.stderr.decode("utf-8", errors="replace") if exc.stderr else str(exc)
+            raise RuntimeError(
+                f"Failed to extract frame '{label}' at {target_ts}s: {stderr}"
+            ) from exc
 
-            s3_key = f"{prefix}/{local_jpg.name}"
-            s3_client.upload_file(
-                str(local_jpg),
-                bucket,
-                s3_key,
-                ExtraArgs={"ContentType": "image/jpeg"},
-            )
-            s3_url = f"https://{bucket}.s3.{region}.amazonaws.com/{s3_key}"
-            uploaded_frames.append(
-                {
-                    "label": label,
-                    "timestamp": target_ts,
-                    "s3_key": s3_key,
-                    "s3_url": s3_url,
-                }
-            )
+        s3_key = f"{prefix}/{local_jpg.name}"
+        s3_client.upload_file(
+            str(local_jpg),
+            bucket,
+            s3_key,
+            ExtraArgs={"ContentType": "image/jpeg"},
+        )
+        s3_url = f"https://{bucket}.s3.{region}.amazonaws.com/{s3_key}"
+        uploaded_frames.append(
+            {
+                "label": label,
+                "timestamp": target_ts,
+                "local_path": str(local_jpg),
+                "s3_key": s3_key,
+                "s3_url": s3_url,
+            }
+        )
 
     return uploaded_frames
